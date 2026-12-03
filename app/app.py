@@ -14,6 +14,9 @@ st.set_page_config(
 TR_LABELS = {
     "fractured": "Kırık / Hasar Tespit Edildi",
     "not fractured": "Sağlam (Kırık Tespit Edilmedi)",
+    "Catlak": "Çatlak (Kılcal Kırık)",
+    "Kirik": "Kırık",
+    "Saglam": "Sağlam (Hasar Yok)",
     "Avulsion fracture": "Avülsiyon (Kopma) Kırığı",
     "Comminuted fracture": "Parçalı Kırık",
     "Fracture Dislocation": "Kırıklı Çıkık",
@@ -48,39 +51,29 @@ def load_classes(json_name, fallback):
             return json.load(f)
     return fallback
 
-AVAILABLE_MODELS = {}
+V3_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v3.keras")
+V4_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v4_3sinif.keras")
+V2_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v2.keras")
+V1_PATH = os.path.join(MODELS_DIR, "en_iyi_model.keras")
+if not os.path.exists(V1_PATH):
+    V1_PATH = os.path.join(MODELS_DIR, "en_iyi_model.h5")
 
-# v3 en yüksek başarımlı model olduğu için varsayılan olarak en üstte yer alır
-if os.path.exists(os.path.join(MODELS_DIR, "en_iyi_model_v3.keras")):
-    AVAILABLE_MODELS["v3 — DenseNet121 (Kırık / Sağlam — %98.61 Test)"] = {
-        "path": os.path.join(MODELS_DIR, "en_iyi_model_v3.keras"),
-        "classes": load_classes("class_names_v3.json", ["fractured", "not fractured"]),
-        "use_clahe": False,
-        "is_binary": True,
-    }
+MODES = {}
 
-if os.path.exists(os.path.join(MODELS_DIR, "en_iyi_model.keras")):
-    AVAILABLE_MODELS["v1 — MobileNetV2 (10 Kırık Türü — Baz Model)"] = {
-        "path": os.path.join(MODELS_DIR, "en_iyi_model.keras"),
-        "classes": load_classes("class_names.json", DEFAULT_10_CLASSES),
-        "use_clahe": False,
-        "is_binary": False,
-    }
-elif os.path.exists(os.path.join(MODELS_DIR, "en_iyi_model.h5")):
-    AVAILABLE_MODELS["v1 — MobileNetV2 (10 Kırık Türü — Baz Model)"] = {
-        "path": os.path.join(MODELS_DIR, "en_iyi_model.h5"),
-        "classes": load_classes("class_names.json", DEFAULT_10_CLASSES),
-        "use_clahe": False,
-        "is_binary": False,
-    }
+if os.path.exists(V4_PATH):
+    MODES["v4 — DenseNet121 (3 Sınıf: Sağlam / Kırık / Çatlak)"] = {"type": "v4"}
 
-if os.path.exists(os.path.join(MODELS_DIR, "en_iyi_model_v2.keras")):
-    AVAILABLE_MODELS["v2 — DenseNet121 (10 Kırık Türü — Fine-Tuning)"] = {
-        "path": os.path.join(MODELS_DIR, "en_iyi_model_v2.keras"),
-        "classes": load_classes("class_names.json", DEFAULT_10_CLASSES),
-        "use_clahe": True,
-        "is_binary": False,
-    }
+if os.path.exists(V3_PATH) and (os.path.exists(V2_PATH) or os.path.exists(V1_PATH)):
+    MODES["2 Aşamalı Otomatik Analiz (v3 Kırık/Sağlam → Kırık Varsa Alt Tür)"] = {"type": "cascade"}
+
+if os.path.exists(V3_PATH):
+    MODES["v3 — DenseNet121 (Kırık / Sağlam — %98.61 Test)"] = {"type": "v3"}
+
+if os.path.exists(V1_PATH):
+    MODES["v1 — MobileNetV2 (10 Kırık Türü — Baz Model)"] = {"type": "v1"}
+
+if os.path.exists(V2_PATH):
+    MODES["v2 — DenseNet121 (10 Kırık Türü — Fine-Tuning)"] = {"type": "v2"}
 
 @st.cache_resource
 def get_model(path):
@@ -104,16 +97,14 @@ def preprocess_for_model(pil_img, use_clahe=False):
         return np.expand_dims(np.array(resized, dtype=np.float32), axis=0)
 
 st.title("🦴 Röntgen Görüntülerinden Kemik Hasarı Tespiti")
-st.write("Bir röntgen (X-Ray) görüntüsü yükleyin; seçtiğiniz derin öğrenme modeli analiz etsin.")
+st.write("Bir röntgen (X-Ray) görüntüsü yükleyin; derin öğrenme modeli hasar durumunu analiz etsin.")
 
-if not AVAILABLE_MODELS:
+if not MODES:
     st.warning("`models/` klasöründe eğitilmiş model dosyası bulunamadı.")
     st.stop()
 
-selected_label = st.selectbox("Model Seçin:", list(AVAILABLE_MODELS.keys()))
-cfg = AVAILABLE_MODELS[selected_label]
-model = get_model(cfg["path"])
-class_names = cfg["classes"]
+selected_label = st.selectbox("Analiz Modu / Model Seçin:", list(MODES.keys()))
+mode_type = MODES[selected_label]["type"]
 
 uploaded_file = st.file_uploader("Röntgen görüntüsü seçin", type=["jpg", "jpeg", "png"])
 
@@ -124,26 +115,93 @@ if uploaded_file is not None:
     except TypeError:
         st.image(img, caption="Yüklenen Röntgen Görüntüsü", use_column_width=True)
 
-    img_array = preprocess_for_model(img, use_clahe=cfg["use_clahe"])
+    if mode_type == "cascade":
+        # Aşama 1: v3 (Kırık / Sağlam)
+        m3 = get_model(V3_PATH)
+        c3 = load_classes("class_names_v3.json", ["fractured", "not fractured"])
+        p3 = m3.predict(preprocess_for_model(img, False))[0]
+        idx3 = int(np.argmax(p3))
+        en3 = c3[idx3]
+        conf3 = float(p3[idx3]) * 100
 
-    preds = model.predict(img_array)[0]
-    top_idx = int(np.argmax(preds))
-    en_name = class_names[top_idx]
-    tr_name = TR_LABELS.get(en_name, en_name)
-    confidence = float(preds[top_idx]) * 100
+        st.subheader("1. Aşama: Genel Hasar Taraması (v3 — %98.61 Test)")
+        if en3.lower() == "fractured":
+            st.error(f"**Kemik Hasarı Tespit Edildi** — Güven: %{conf3:.2f}")
+            # Aşama 2: Alt Tür Tahmini (v2 varsa v2, yoksa v1)
+            sub_path = V2_PATH if os.path.exists(V2_PATH) else V1_PATH
+            use_clahe = os.path.exists(V2_PATH)
+            m_sub = get_model(sub_path)
+            c_sub = load_classes("class_names.json", DEFAULT_10_CLASSES)
+            p_sub = m_sub.predict(preprocess_for_model(img, use_clahe))[0]
 
-    if cfg["is_binary"] and en_name.lower() == "fractured":
-        st.error(f"**Sonuç ({selected_label}):** {tr_name} ({en_name})")
+            st.subheader("2. Aşama: Olası Hasar Alt Türleri (Kırık / Çatlak)")
+            for idx in np.argsort(p_sub)[::-1][:3]:
+                en_n = c_sub[idx]
+                tr_n = TR_LABELS.get(en_n, en_n)
+                st.write(f"**{tr_n}** ({en_n}): %{p_sub[idx]*100:.2f}")
+                st.progress(float(p_sub[idx]))
+        else:
+            st.success(f"**Sağlam (Kırık / Çatlak Tespit Edilmedi)** — Güven: %{conf3:.2f}")
+            for idx in np.argsort(p3)[::-1]:
+                en_n = c3[idx]
+                tr_n = TR_LABELS.get(en_n, en_n)
+                st.write(f"**{tr_n}**: %{p3[idx]*100:.2f}")
+                st.progress(float(p3[idx]))
+
+    elif mode_type == "v4":
+        model = get_model(V4_PATH)
+        class_names = load_classes("class_names_v4.json", ["Catlak", "Kirik", "Saglam"])
+        preds = model.predict(preprocess_for_model(img, False))[0]
+        top_idx = int(np.argmax(preds))
+        en_name = class_names[top_idx]
+        tr_name = TR_LABELS.get(en_name, en_name)
+        conf = float(preds[top_idx]) * 100
+
+        if en_name.lower() == "saglam":
+            st.success(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
+        elif en_name.lower() == "catlak":
+            st.warning(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
+        else:
+            st.error(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
+
+        st.subheader("Sınıf Olasılıkları")
+        for idx in np.argsort(preds)[::-1]:
+            en_n = class_names[idx]
+            tr_n = TR_LABELS.get(en_n, en_n)
+            st.write(f"**{tr_n}**: %{preds[idx]*100:.2f}")
+            st.progress(float(preds[idx]))
+
     else:
-        st.success(f"**Sonuç ({selected_label}):** {tr_name} ({en_name})")
+        if mode_type == "v3":
+            path, use_clahe = V3_PATH, False
+            class_names = load_classes("class_names_v3.json", ["fractured", "not fractured"])
+            is_binary = True
+        elif mode_type == "v2":
+            path, use_clahe = V2_PATH, True
+            class_names = load_classes("class_names.json", DEFAULT_10_CLASSES)
+            is_binary = False
+        else:
+            path, use_clahe = V1_PATH, False
+            class_names = load_classes("class_names.json", DEFAULT_10_CLASSES)
+            is_binary = False
 
-    st.info(f"**Güven Skoru:** %{confidence:.2f}")
+        model = get_model(path)
+        preds = model.predict(preprocess_for_model(img, use_clahe))[0]
+        top_idx = int(np.argmax(preds))
+        en_name = class_names[top_idx]
+        tr_name = TR_LABELS.get(en_name, en_name)
+        conf = float(preds[top_idx]) * 100
 
-    st.subheader("Olasılık Dağılımı" if cfg["is_binary"] else "En Yüksek 3 Olasılık")
-    top_k = len(class_names) if cfg["is_binary"] else min(3, len(class_names))
-    top_indices = np.argsort(preds)[::-1][:top_k]
-    for idx in top_indices:
-        en_n = class_names[idx]
-        tr_n = TR_LABELS.get(en_n, en_n)
-        st.write(f"**{tr_n}** ({en_n}): %{preds[idx]*100:.2f}")
-        st.progress(float(preds[idx]))
+        if is_binary and en_name.lower() == "fractured":
+            st.error(f"**Sonuç ({selected_label}):** {tr_name} ({en_name})")
+        else:
+            st.success(f"**Sonuç ({selected_label}):** {tr_name} ({en_name})")
+        st.info(f"**Güven Skoru:** %{conf:.2f}")
+
+        top_k = len(class_names) if is_binary else min(3, len(class_names))
+        st.subheader("Olasılık Dağılımı" if is_binary else "En Yüksek 3 Olasılık")
+        for idx in np.argsort(preds)[::-1][:top_k]:
+            en_n = class_names[idx]
+            tr_n = TR_LABELS.get(en_n, en_n)
+            st.write(f"**{tr_n}** ({en_n}): %{preds[idx]*100:.2f}")
+            st.progress(float(preds[idx]))
