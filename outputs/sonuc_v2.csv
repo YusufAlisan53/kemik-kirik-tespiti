@@ -1,0 +1,2 @@
+Model,Accuracy,Precision (Macro),Recall (Macro),F1-Score (Macro),ROC-AUC (Macro)
+DenseNet121_v2_FineTune,0.354,0.321,0.3248,0.3141,0.7627

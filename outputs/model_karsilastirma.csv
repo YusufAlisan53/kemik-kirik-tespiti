@@ -1,0 +1,6 @@
+Model,Accuracy,Precision (Macro),Recall (Macro),F1-Score (Macro),ROC-AUC (Macro)
+Ozel_CNN,0.12,0.012,0.1,0.0214,0.5288
+MobileNetV2,0.3556,0.3386,0.3216,0.3014,0.7659
+MobileNetV2_PCA_SVM,0.4222,0.3907,0.4108,0.3906,0.7995
+MobileNetV2_PCA_RF,0.2889,0.4528,0.2622,0.266,0.712
+MobileNetV2_SelectKBest_KNN,0.3511,0.3245,0.335,0.3214,0.7307
