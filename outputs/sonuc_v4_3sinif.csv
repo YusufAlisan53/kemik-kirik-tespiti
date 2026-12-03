@@ -1,0 +1,2 @@
+Model,Test_Accuracy,Precision (Macro),Recall (Macro),F1-Score (Macro),ROC-AUC (Macro)
+DenseNet121_v4_3Sinif,0.9829,0.8238,0.7509,0.7762,0.9871

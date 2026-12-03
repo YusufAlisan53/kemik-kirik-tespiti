@@ -51,8 +51,8 @@ def load_classes(json_name, fallback):
             return json.load(f)
     return fallback
 
-V3_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v3.keras")
 V4_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v4_3sinif.keras")
+V3_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v3.keras")
 V2_PATH = os.path.join(MODELS_DIR, "en_iyi_model_v2.keras")
 V1_PATH = os.path.join(MODELS_DIR, "en_iyi_model.keras")
 if not os.path.exists(V1_PATH):
@@ -61,19 +61,19 @@ if not os.path.exists(V1_PATH):
 MODES = {}
 
 if os.path.exists(V4_PATH):
-    MODES["v4 — DenseNet121 (3 Sınıf: Sağlam / Kırık / Çatlak)"] = {"type": "v4"}
+    MODES["v4 — DenseNet121 (3 Sınıf: Sağlam / Çatlak / Kırık — %98.29 Test) + Alt Tür"] = {"type": "v4"}
 
 if os.path.exists(V3_PATH) and (os.path.exists(V2_PATH) or os.path.exists(V1_PATH)):
-    MODES["2 Aşamalı Otomatik Analiz (v3 Kırık/Sağlam → Kırık Varsa Alt Tür)"] = {"type": "cascade"}
+    MODES["2 Aşamalı Analiz (v3 Kırık/Sağlam → Kırık Varsa Alt Tür)"] = {"type": "cascade"}
 
 if os.path.exists(V3_PATH):
     MODES["v3 — DenseNet121 (Kırık / Sağlam — %98.61 Test)"] = {"type": "v3"}
 
-if os.path.exists(V1_PATH):
-    MODES["v1 — MobileNetV2 (10 Kırık Türü — Baz Model)"] = {"type": "v1"}
-
 if os.path.exists(V2_PATH):
     MODES["v2 — DenseNet121 (10 Kırık Türü — Fine-Tuning)"] = {"type": "v2"}
+
+if os.path.exists(V1_PATH):
+    MODES["v1 — MobileNetV2 (10 Kırık Türü — Baz Model)"] = {"type": "v1"}
 
 @st.cache_resource
 def get_model(path):
@@ -96,6 +96,22 @@ def preprocess_for_model(pil_img, use_clahe=False):
         resized = pil_img.convert("RGB").resize((224, 224))
         return np.expand_dims(np.array(resized, dtype=np.float32), axis=0)
 
+def show_subtypes(img):
+    sub_path = V2_PATH if os.path.exists(V2_PATH) else V1_PATH
+    if not os.path.exists(sub_path):
+        return
+    use_clahe = os.path.exists(V2_PATH)
+    m_sub = get_model(sub_path)
+    c_sub = load_classes("class_names.json", DEFAULT_10_CLASSES)
+    p_sub = m_sub.predict(preprocess_for_model(img, use_clahe))[0]
+
+    st.subheader("2. Aşama: Olası Kırık Alt Türleri")
+    for idx in np.argsort(p_sub)[::-1][:3]:
+        en_n = c_sub[idx]
+        tr_n = TR_LABELS.get(en_n, en_n)
+        st.write(f"**{tr_n}** ({en_n}): %{p_sub[idx]*100:.2f}")
+        st.progress(float(p_sub[idx]))
+
 st.title("🦴 Röntgen Görüntülerinden Kemik Hasarı Tespiti")
 st.write("Bir röntgen (X-Ray) görüntüsü yükleyin; derin öğrenme modeli hasar durumunu analiz etsin.")
 
@@ -111,12 +127,39 @@ uploaded_file = st.file_uploader("Röntgen görüntüsü seçin", type=["jpg", "
 if uploaded_file is not None:
     img = Image.open(uploaded_file)
     try:
-        st.image(img, caption="Yüklenen Röntgen Görüntüsü", use_container_width=True)
+        st.image(img, caption="Yüklenen Röntgen Görüntüsü", width="stretch")
     except TypeError:
         st.image(img, caption="Yüklenen Röntgen Görüntüsü", use_column_width=True)
 
-    if mode_type == "cascade":
-        # Aşama 1: v3 (Kırık / Sağlam)
+    if mode_type == "v4":
+        model = get_model(V4_PATH)
+        class_names = load_classes("class_names_v4.json", ["Catlak", "Kirik", "Saglam"])
+        preds = model.predict(preprocess_for_model(img, False))[0]
+        top_idx = int(np.argmax(preds))
+        en_name = class_names[top_idx]
+        tr_name = TR_LABELS.get(en_name, en_name)
+        conf = float(preds[top_idx]) * 100
+
+        st.subheader("1. Aşama: 3 Sınıflı Hasar Tespiti (v4 — %98.29 Test)")
+        if en_name.lower() == "saglam":
+            st.success(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
+        elif en_name.lower() == "catlak":
+            st.warning(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
+        else:
+            st.error(f"**Sonuç:** {tr_name} Tespit Edildi — Güven: %{conf:.2f}")
+
+        st.subheader("Sınıf Olasılıkları (Sağlam / Kırık / Çatlak)")
+        for idx in np.argsort(preds)[::-1]:
+            en_n = class_names[idx]
+            tr_n = TR_LABELS.get(en_n, en_n)
+            st.write(f"**{tr_n}**: %{preds[idx]*100:.2f}")
+            st.progress(float(preds[idx]))
+
+        # Kırık tespit edilirse otomatik olarak 2. aşama alt tür tahminini göster
+        if en_name.lower() == "kirik":
+            show_subtypes(img)
+
+    elif mode_type == "cascade":
         m3 = get_model(V3_PATH)
         c3 = load_classes("class_names_v3.json", ["fractured", "not fractured"])
         p3 = m3.predict(preprocess_for_model(img, False))[0]
@@ -127,19 +170,7 @@ if uploaded_file is not None:
         st.subheader("1. Aşama: Genel Hasar Taraması (v3 — %98.61 Test)")
         if en3.lower() == "fractured":
             st.error(f"**Kemik Hasarı Tespit Edildi** — Güven: %{conf3:.2f}")
-            # Aşama 2: Alt Tür Tahmini (v2 varsa v2, yoksa v1)
-            sub_path = V2_PATH if os.path.exists(V2_PATH) else V1_PATH
-            use_clahe = os.path.exists(V2_PATH)
-            m_sub = get_model(sub_path)
-            c_sub = load_classes("class_names.json", DEFAULT_10_CLASSES)
-            p_sub = m_sub.predict(preprocess_for_model(img, use_clahe))[0]
-
-            st.subheader("2. Aşama: Olası Hasar Alt Türleri (Kırık / Çatlak)")
-            for idx in np.argsort(p_sub)[::-1][:3]:
-                en_n = c_sub[idx]
-                tr_n = TR_LABELS.get(en_n, en_n)
-                st.write(f"**{tr_n}** ({en_n}): %{p_sub[idx]*100:.2f}")
-                st.progress(float(p_sub[idx]))
+            show_subtypes(img)
         else:
             st.success(f"**Sağlam (Kırık / Çatlak Tespit Edilmedi)** — Güven: %{conf3:.2f}")
             for idx in np.argsort(p3)[::-1]:
@@ -147,29 +178,6 @@ if uploaded_file is not None:
                 tr_n = TR_LABELS.get(en_n, en_n)
                 st.write(f"**{tr_n}**: %{p3[idx]*100:.2f}")
                 st.progress(float(p3[idx]))
-
-    elif mode_type == "v4":
-        model = get_model(V4_PATH)
-        class_names = load_classes("class_names_v4.json", ["Catlak", "Kirik", "Saglam"])
-        preds = model.predict(preprocess_for_model(img, False))[0]
-        top_idx = int(np.argmax(preds))
-        en_name = class_names[top_idx]
-        tr_name = TR_LABELS.get(en_name, en_name)
-        conf = float(preds[top_idx]) * 100
-
-        if en_name.lower() == "saglam":
-            st.success(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
-        elif en_name.lower() == "catlak":
-            st.warning(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
-        else:
-            st.error(f"**Sonuç:** {tr_name} — Güven: %{conf:.2f}")
-
-        st.subheader("Sınıf Olasılıkları")
-        for idx in np.argsort(preds)[::-1]:
-            en_n = class_names[idx]
-            tr_n = TR_LABELS.get(en_n, en_n)
-            st.write(f"**{tr_n}**: %{preds[idx]*100:.2f}")
-            st.progress(float(preds[idx]))
 
     else:
         if mode_type == "v3":
